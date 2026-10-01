@@ -1,3 +1,5 @@
+<img src=".github/banner.png" width="100%" alt="archagent" />
+
 <div align="center">
 
 # 🏛️ Arch Agent — Neural Architecture Orchestration Center
