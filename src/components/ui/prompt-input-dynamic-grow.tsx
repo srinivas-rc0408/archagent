@@ -1,7 +1,7 @@
-import React, { useEffect, useState, useRef, useCallback, memo } from "react";
-import { Plus, ArrowUp, Loader2 } from "lucide-react";
+import React, { useEffect, useState, useRef, useCallback } from "react";
+import { Plus, Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
 
 interface ChatInputProps {
   value?: string;

@@ -22,5 +22,5 @@
 
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "server", "server.ts", "vite.config.ts"]
+  "include": ["src", "server", "api", "server.ts", "vite.config.ts"]
 }

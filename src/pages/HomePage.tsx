@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { useNavigate, Link, useOutletContext, useLocation } from "react-router-dom";
+import { useNavigate, useOutletContext, useLocation } from "react-router-dom";
 import {
   Bot,
   Image as ImageIcon,
@@ -7,14 +7,9 @@ import {
   User,
   LogOut,
   Settings,
-  HelpCircle,
-  Mail,
-  Phone,
   ArrowRight,
-  ChevronLeft,
   Sparkles,
   Eye,
-  MessageSquare,
   BookOpen,
   Zap,
   Briefcase,
@@ -49,13 +44,11 @@ import {
 import {
   Sheet,
   SheetContent,
-  SheetHeader,
   SheetTitle,
   SheetTrigger,
   SheetClose,
 } from "@/components/ui/sheet";
 import { motion, AnimatePresence } from "motion/react";
-import { cn } from "@/lib/utils";
 import { ARCH_IMAGES } from "@/components/GlobalLayout";
 import { useLoading } from "@/lib/LoadingContext";
 

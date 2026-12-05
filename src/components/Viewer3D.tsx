@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useRef, useEffect } from 'react';
 import { Canvas, useLoader, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, Environment, useGLTF, Stage, ContactShadows } from '@react-three/drei';
+import { OrbitControls, useGLTF, Stage, ContactShadows } from '@react-three/drei';
 import { EffectComposer, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { motion, AnimatePresence } from 'motion/react';
@@ -115,7 +115,7 @@ import { Logo } from './Logo';
 const TechnicalGridPlaceholder = () => {
   const groupRef = useRef<THREE.Group>(null);
   
-  useFrame((state) => {
+  useFrame(() => {
     if (groupRef.current) {
       groupRef.current.rotation.y += 0.005;
     }
@@ -139,7 +139,6 @@ const TechnicalGridPlaceholder = () => {
 const Viewer3D = function Viewer3DComponent({ design, onClose, is3D = false, modelUrl = null }: Viewer3DProps) {
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [useGyro, setUseGyro] = useState(false);
   const [viewMode, setViewMode] = useState<'orbit' | 'first-person'>(is3D ? 'orbit' : 'orbit');
   const [wireframe, setWireframe] = useState(false);
   const [loadingStep, setLoadingStep] = useState(0);
@@ -206,16 +205,6 @@ const Viewer3D = function Viewer3DComponent({ design, onClose, is3D = false, mod
         controlsRef.current.setAzimuthalAngle(Math.PI / 4);
         controlsRef.current.setPolarAngle(Math.PI / 3);
       }
-    }
-  };
-
-  const goToView = (view: 'ceiling' | 'floor' | 'horizon') => {
-    if (controlsRef.current) {
-      const ceilingLimit = Math.PI / 4 + 0.1;
-      const floorLimit = Math.PI * 0.75 - 0.1;
-      const targetPolar = view === 'ceiling' ? ceilingLimit : view === 'floor' ? floorLimit : Math.PI / 2;
-      
-      controlsRef.current.setPolarAngle(targetPolar);
     }
   };
 

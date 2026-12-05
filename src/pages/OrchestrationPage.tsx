@@ -328,7 +328,7 @@ ChatMessage.displayName = "ChatMessage";
 
 const ProjectTab = memo(
   ({
-    id,
+    id: _id,
     label,
     icon: Icon,
     active,

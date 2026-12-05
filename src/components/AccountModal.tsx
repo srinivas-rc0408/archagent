@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { X, User, Settings, Shield, Award, HardDrive, Monitor, Moon, Sun, MonitorSmartphone, Camera, ChevronDown, Check, Mail, Building, Ruler, Image as ImageIcon, Info } from "lucide-react";
+import { X, User, Settings, Shield, Award, HardDrive, Moon, Sun, MonitorSmartphone, Camera, ChevronDown, Mail, Building, Ruler, Image as ImageIcon, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 

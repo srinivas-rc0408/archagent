@@ -98,7 +98,7 @@ export function ImageLightbox({
                 drag="x"
                 dragConstraints={{ left: 0, right: 0 }}
                 dragElastic={0.2}
-                onDragEnd={(e, { offset, velocity }) => {
+                onDragEnd={(_e, { offset, velocity }) => {
                   const swipe = offset.x;
                   if (swipe < -100 || velocity.x < -500) {
                     setIndex((prev) => (prev + 1) % images.length);

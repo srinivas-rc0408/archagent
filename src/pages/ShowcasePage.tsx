@@ -7,11 +7,10 @@ import {
   Monitor,
   Sparkles,
   Maximize,
-  Bot,
   IndianRupee
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { Logo } from "@/components/Logo";
