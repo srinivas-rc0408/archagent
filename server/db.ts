@@ -58,6 +58,7 @@ async function ensureSchema(sql: NeonQueryFunction<false, false>): Promise<void>
       await sql`
         CREATE TABLE IF NOT EXISTS project_sessions (
           id TEXT PRIMARY KEY,
+          client_id TEXT NOT NULL DEFAULT 'default',
           title TEXT NOT NULL DEFAULT 'New Project',
           messages JSONB NOT NULL DEFAULT '[]'::jsonb,
           design_prompt TEXT,
@@ -69,8 +70,12 @@ async function ensureSchema(sql: NeonQueryFunction<false, false>): Promise<void>
         )
       `;
       await sql`
-        CREATE INDEX IF NOT EXISTS idx_project_sessions_timestamp
-          ON project_sessions (timestamp DESC)
+        ALTER TABLE project_sessions
+          ADD COLUMN IF NOT EXISTS client_id TEXT NOT NULL DEFAULT 'default'
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_project_sessions_client_ts
+          ON project_sessions (client_id, timestamp DESC)
       `;
     })().catch((err) => {
       schemaPromise = null;
@@ -92,7 +97,7 @@ function stripInlinePayloads(session: StoredProjectSession): StoredProjectSessio
   };
 }
 
-export async function listSessions(limit = 30): Promise<StoredProjectSession[]> {
+export async function listSessions(clientId: string, limit = 30): Promise<StoredProjectSession[]> {
   const sql = getSql();
   if (!sql) return [];
   await ensureSchema(sql);
@@ -109,6 +114,7 @@ export async function listSessions(limit = 30): Promise<StoredProjectSession[]> 
       cost_breakdown,
       timestamp
     FROM project_sessions
+    WHERE client_id = ${clientId}
     ORDER BY timestamp DESC
     LIMIT ${limit}
   `;
@@ -126,7 +132,10 @@ export async function listSessions(limit = 30): Promise<StoredProjectSession[]> 
   }));
 }
 
-export async function upsertSessions(sessions: StoredProjectSession[]): Promise<number> {
+export async function upsertSessions(
+  clientId: string,
+  sessions: StoredProjectSession[],
+): Promise<number> {
   const sql = getSql();
   if (!sql || sessions.length === 0) return 0;
   await ensureSchema(sql);
@@ -141,6 +150,7 @@ export async function upsertSessions(sessions: StoredProjectSession[]): Promise<
       sql`
         INSERT INTO project_sessions (
           id,
+          client_id,
           title,
           messages,
           design_prompt,
@@ -151,6 +161,7 @@ export async function upsertSessions(sessions: StoredProjectSession[]): Promise<
           timestamp
         ) VALUES (
           ${s.id},
+          ${clientId},
           ${s.title || "New Project"},
           ${JSON.stringify(s.messages ?? [])}::jsonb,
           ${s.designPrompt ?? null},
@@ -169,6 +180,7 @@ export async function upsertSessions(sessions: StoredProjectSession[]): Promise<
           design_3d_model = EXCLUDED.design_3d_model,
           cost_breakdown = EXCLUDED.cost_breakdown,
           timestamp = EXCLUDED.timestamp
+        WHERE project_sessions.client_id = EXCLUDED.client_id
       `,
     ),
   );
@@ -176,9 +188,9 @@ export async function upsertSessions(sessions: StoredProjectSession[]): Promise<
   return cleaned.length;
 }
 
-export async function deleteSessionById(id: string): Promise<void> {
+export async function deleteSessionById(clientId: string, id: string): Promise<void> {
   const sql = getSql();
   if (!sql || !id.trim()) return;
   await ensureSchema(sql);
-  await sql`DELETE FROM project_sessions WHERE id = ${id}`;
+  await sql`DELETE FROM project_sessions WHERE id = ${id} AND client_id = ${clientId}`;
 }

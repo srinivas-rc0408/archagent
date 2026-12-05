@@ -19,14 +19,37 @@ export interface ProjectSession {
 }
 
 const STORAGE_KEY = "arch_agent_sessions";
+const CLIENT_ID_KEY = "archagent_client_id";
 const MAX_PERSISTED = 30;
+let memoryClientId: string | null = null;
+
+function generateId(prefix: string): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getClientId(): string {
+  if (memoryClientId) return memoryClientId;
+  try {
+    const existing = localStorage.getItem(CLIENT_ID_KEY)?.trim();
+    if (existing) {
+      memoryClientId = existing;
+      return existing;
+    }
+    const created = generateId("cid");
+    localStorage.setItem(CLIENT_ID_KEY, created);
+    memoryClientId = created;
+    return created;
+  } catch {
+    memoryClientId = generateId("cid");
+    return memoryClientId;
+  }
+}
 
 export function createSession(): ProjectSession {
   return {
-    id:
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `s_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+    id: generateId("s"),
     title: "New Project",
     messages: [],
     designPrompt: null,
@@ -126,7 +149,9 @@ export async function loadRemote(): Promise<ProjectSession[]> {
   }
 
   try {
-    const res = await fetch("/api/sessions");
+    const res = await fetch("/api/sessions", {
+      headers: { "x-client-id": getClientId() },
+    });
     if (!res.ok) return [];
     const data = (await res.json()) as { enabled?: boolean; sessions?: unknown[] };
     if (!data.enabled || !Array.isArray(data.sessions)) return [];
@@ -177,7 +202,10 @@ export async function syncRemote(sessions: ProjectSession[], lastSynced: Map<str
   try {
     const res = await fetch("/api/sessions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-client-id": getClientId(),
+      },
       body: JSON.stringify({ sessions: dirty.map(shrink) }),
     });
     if (!res.ok) {
@@ -201,7 +229,10 @@ export async function deleteRemote(id: string): Promise<void> {
   }
 
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "x-client-id": getClientId() },
+    });
   } catch (err) {
     console.warn("[Sessions] Database delete skipped:", err);
   }

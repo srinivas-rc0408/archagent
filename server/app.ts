@@ -61,43 +61,59 @@ async function withSlot<T>(job: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Fetch an image, retrying on rate limits (429 or Pollinations 402 FREE_LIMIT) and transient upstream errors.
+ * Fetch an image within a strict 50s total time budget (staying below Vercel's 60s timeout).
+ * In keyless mode, only retries short waits that fit comfortably inside the remaining budget.
  */
 async function fetchImage(
   url: string,
   headers?: Record<string, string>,
-  attempts = 4,
+  isKeyless = true,
+  attempts = 3,
 ): Promise<globalThis.Response> {
+  const deadline = Date.now() + 45_000;
   let lastStatus = 0;
 
   for (let i = 0; i < attempts; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 2_000) break;
+
     try {
-      const r = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
+      const r = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(Math.min(remaining, 35_000)),
+      });
       if (r.ok) return r;
 
       lastStatus = r.status;
       if (r.status === 402) {
         const body = await r.text().catch(() => "");
         const match = body.match(/Retry after (\d+)s/i);
+        const timeLeft = deadline - Date.now();
         if (match && i < attempts - 1) {
-          const waitMs = Math.min((Number(match[1]) + 2) * 1000, 48_000);
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
-          continue;
+          const waitMs = (Number(match[1]) + 1) * 1000;
+          // Only sleep if both the wait and a follow-up fetch fit under the 50s cap.
+          if (waitMs > 0 && timeLeft - waitMs >= 8_000) {
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
         }
         return new Response(body, { status: r.status, headers: r.headers });
       }
       if (r.status !== 429 && r.status < 500) return r; // not worth retrying
 
-      // Exponential backoff with jitter so parallel variants stop colliding.
-      const wait = 1500 * 2 ** i + Math.random() * 800;
-      await new Promise((resolve) => setTimeout(resolve, wait));
+      const backoff = isKeyless
+        ? Math.min(2500 * (i + 1), Math.max(0, deadline - Date.now() - 8_000))
+        : 1500 * 2 ** i + Math.random() * 800;
+      if (backoff <= 500 || deadline - Date.now() - backoff < 8_000) break;
+      await new Promise((resolve) => setTimeout(resolve, backoff));
     } catch (err) {
-      if (i === attempts - 1) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 900 * 2 ** i));
+      if (i === attempts - 1 || deadline - Date.now() < 8_000) throw err;
+      const wait = Math.min(900 * 2 ** i, Math.max(500, deadline - Date.now() - 8_000));
+      await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
 
-  throw new Error(`provider returned ${lastStatus} after ${attempts} attempts`);
+  throw new Error(`provider returned ${lastStatus || 504} within time budget`);
 }
 
 export function createApiApp() {
@@ -215,13 +231,18 @@ export function createApiApp() {
     });
   });
 
+  const getClientId = (req: Request): string => {
+    const raw = req.header("x-client-id")?.trim() || "";
+    return raw ? raw.slice(0, 128) : "default";
+  };
+
   // ─── Sessions (Neon PostgreSQL) ──────────────────────────────────
-  app.get("/api/sessions", async (_req, res) => {
+  app.get("/api/sessions", async (req, res) => {
     if (!isDatabaseConfigured()) {
       return res.json({ enabled: false, sessions: [] });
     }
     try {
-      const sessions = await listSessions(30);
+      const sessions = await listSessions(getClientId(req), 30);
       return res.json({ enabled: true, sessions });
     } catch (e: any) {
       console.error("[DB] listSessions failed:", e?.message || e);
@@ -238,7 +259,7 @@ export function createApiApp() {
       return res.status(400).json({ error: "sessions array is required" });
     }
     try {
-      const count = await upsertSessions(sessions);
+      const count = await upsertSessions(getClientId(req), sessions);
       return res.json({ ok: true, enabled: true, count });
     } catch (e: any) {
       console.error("[DB] upsertSessions failed:", e?.message || e);
@@ -251,7 +272,7 @@ export function createApiApp() {
       return res.json({ ok: false, enabled: false });
     }
     try {
-      await deleteSessionById(req.params.id);
+      await deleteSessionById(getClientId(req), req.params.id);
       return res.json({ ok: true, enabled: true });
     } catch (e: any) {
       console.error("[DB] deleteSessionById failed:", e?.message || e);
@@ -410,11 +431,13 @@ export function createApiApp() {
       }
     }
 
-    // ── Fallback: Pollinations (keyless) ──
+    // ── Fallback: Pollinations (keyed or keyless) ──
+    const pollinationsKey = process.env.POLLINATIONS_API_KEY?.trim() || "";
     const encoded = encodeURIComponent(fullPrompt);
     return res.json({
       imageUrl: `/api/image?p=${encoded}&seed=${useSeed}&px=${px}`,
       provider: "pollinations",
+      keyless: !pollinationsKey,
     });
   });
 
@@ -432,7 +455,7 @@ export function createApiApp() {
     const headers = pollinationsKey ? { Authorization: `Bearer ${pollinationsKey}` } : undefined;
 
     try {
-      const r = await withSlot(() => fetchImage(upstream, headers));
+      const r = await withSlot(() => fetchImage(upstream, headers, !pollinationsKey));
       if (!r.ok || !r.body) throw new Error(`provider returned ${r.status}`);
 
       res.setHeader("Content-Type", r.headers.get("content-type") || "image/jpeg");

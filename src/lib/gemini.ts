@@ -143,17 +143,26 @@ export async function enhancePrompt(userPrompt: string, styleKeywords: string): 
 
 export type ImageSize = "1K" | "2K" | "4K";
 
+async function requestDesignImage(
+  prompt: string,
+  size: ImageSize = "1K",
+  seed?: number,
+  signal?: AbortSignal,
+): Promise<{ imageUrl: string; keyless?: boolean }> {
+  return postJSON<{ imageUrl: string; keyless?: boolean }>(
+    "/api/generate-image",
+    { prompt, size, seed: seed ?? Math.floor(Math.random() * 999999) },
+    signal,
+  );
+}
+
 export async function generateDesignImage(
   prompt: string,
   size: ImageSize = "1K",
   seed?: number,
   signal?: AbortSignal,
 ): Promise<string> {
-  const { imageUrl } = await postJSON<{ imageUrl: string }>(
-    "/api/generate-image",
-    { prompt, size, seed: seed ?? Math.floor(Math.random() * 999999) },
-    signal,
-  );
+  const { imageUrl } = await requestDesignImage(prompt, size, seed, signal);
   return imageUrl;
 }
 
@@ -167,11 +176,8 @@ const VARIANT_STYLES = [
 /**
  * Generate N variants; succeeds as long as at least one lands.
  *
- * `onImage` fires as each variant completes so the grid can fill in
- * progressively. Waiting for `Promise.allSettled` meant the user watched a
- * spinner until the *slowest* variant returned — on the keyless fallback
- * provider that can be a minute, even though the first render was ready in
- * seconds.
+ * Probes the first variant first so that in keyless Pollinations mode we
+ * avoid firing 4 concurrent IP-rate-limited requests at once.
  */
 export async function generateMultipleDesignImages(
   prompt: string,
@@ -182,20 +188,41 @@ export async function generateMultipleDesignImages(
 ): Promise<string[]> {
   const images: string[] = [];
 
-  // Requests are queued server-side (see withSlot in server.ts), where the
-  // provider's per-IP rate limit actually applies, so fan out freely here.
-  await Promise.allSettled(
-    Array.from({ length: count }, async (_, i) => {
-      const url = await generateDesignImage(
-        `${prompt}, ${VARIANT_STYLES[i % VARIANT_STYLES.length]}`,
-        size,
-        undefined,
-        signal,
-      );
-      images.push(url);
-      onImage?.(url, i);
-    }),
-  );
+  const first = await requestDesignImage(
+    `${prompt}, ${VARIANT_STYLES[0]}`,
+    size,
+    undefined,
+    signal,
+  ).catch(() => null);
+
+  if (first?.imageUrl) {
+    images.push(first.imageUrl);
+    onImage?.(first.imageUrl, 0);
+  }
+
+  // Keyless Pollinations enforces 1 image / 45s per IP; avoid 4 concurrent collisions.
+  if (first?.keyless) {
+    if (images.length === 0) {
+      throw new Error("Image synthesis failed for every variant. Please try again.");
+    }
+    return images;
+  }
+
+  if (count > 1) {
+    await Promise.allSettled(
+      Array.from({ length: count - 1 }, async (_, idx) => {
+        const i = idx + 1;
+        const { imageUrl } = await requestDesignImage(
+          `${prompt}, ${VARIANT_STYLES[i % VARIANT_STYLES.length]}`,
+          size,
+          undefined,
+          signal,
+        );
+        images.push(imageUrl);
+        onImage?.(imageUrl, i);
+      }),
+    );
+  }
 
   if (images.length === 0) {
     throw new Error("Image synthesis failed for every variant. Please try again.");
