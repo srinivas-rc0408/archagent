@@ -60,6 +60,7 @@ import {
   loadRemote,
   saveLocal,
   syncRemote,
+  deleteRemote,
   type Message,
   type ProjectSession,
 } from "@/lib/sessionStore";
@@ -525,6 +526,7 @@ function OrchestrationPage() {
         if (currentSessionId === id) setCurrentSessionId(filtered[0]?.id ?? null);
         return filtered;
       });
+      void deleteRemote(id);
     },
     [currentSessionId],
   );
@@ -787,7 +789,11 @@ function OrchestrationPage() {
           });
           if (!response.ok) {
             const detail = await response.json().catch(() => ({}));
-            throw new Error(detail.error || `3D generation returned ${response.status}`);
+            const err = new Error(detail.error || `3D generation returned ${response.status}`) as Error & {
+              status?: number;
+            };
+            err.status = response.status;
+            throw err;
           }
           return response.json();
         },

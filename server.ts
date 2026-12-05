@@ -39,6 +39,9 @@ async function startServer() {
     if (!process.env.HUGGINGFACE_API_KEY) {
       console.warn("  ⚠  HUGGINGFACE_API_KEY missing — images use the Pollinations fallback, 3D is disabled.");
     }
+    if (!process.env.DATABASE_URL) {
+      console.warn("  ⚠  DATABASE_URL missing — sessions persist to browser localStorage only.");
+    }
     console.log("");
   });
 }

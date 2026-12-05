@@ -5,7 +5,8 @@ import { Type } from "@google/genai";
  * benchmarks are never shipped to the browser bundle.
  */
 
-export const CHAT_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+export const CHAT_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+export const FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.5-flash"];
 
 const ARCH_AGENT_PERSONA = `
 You are Arch Agent, a premium Neural Architecture Orchestration Center.

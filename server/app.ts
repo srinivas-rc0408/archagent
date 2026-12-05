@@ -11,7 +11,14 @@ import {
   COST_SCHEMA,
   buildCostPrompt,
   CHAT_MODEL,
+  FALLBACK_MODELS,
 } from "./prompts";
+import {
+  isDatabaseConfigured,
+  listSessions,
+  upsertSessions,
+  deleteSessionById,
+} from "./db";
 
 dotenv.config();
 
@@ -54,17 +61,31 @@ async function withSlot<T>(job: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Fetch an image, retrying on rate limits and transient upstream errors.
+ * Fetch an image, retrying on rate limits (429 or Pollinations 402 FREE_LIMIT) and transient upstream errors.
  */
-async function fetchImage(url: string, attempts = 4): Promise<globalThis.Response> {
+async function fetchImage(
+  url: string,
+  headers?: Record<string, string>,
+  attempts = 4,
+): Promise<globalThis.Response> {
   let lastStatus = 0;
 
   for (let i = 0; i < attempts; i++) {
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(90_000) });
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
       if (r.ok) return r;
 
       lastStatus = r.status;
+      if (r.status === 402) {
+        const body = await r.text().catch(() => "");
+        const match = body.match(/Retry after (\d+)s/i);
+        if (match && i < attempts - 1) {
+          const waitMs = Math.min((Number(match[1]) + 2) * 1000, 48_000);
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          continue;
+        }
+        return new Response(body, { status: r.status, headers: r.headers });
+      }
       if (r.status !== 429 && r.status < 500) return r; // not worth retrying
 
       // Exponential backoff with jitter so parallel variants stop colliding.
@@ -85,18 +106,27 @@ export function createApiApp() {
   const HF_API_KEY = process.env.HUGGINGFACE_API_KEY || "";
 
   const geminiKeys = [GEMINI_API_KEY, GEMINI_FALLBACK_API_KEY].filter(Boolean);
-  // One client per configured key; falls back to secondary key if the primary fails.
+  // One client per configured key; falls back across keys and models if rate-limited.
   const clients = geminiKeys.map((apiKey) => new GoogleGenAI({ apiKey }));
+  const models = Array.from(new Set([CHAT_MODEL, ...FALLBACK_MODELS]));
+  // Avoid hammering Hugging Face on every image variant after an explicit 402/billing exhaustion.
+  let hfPausedUntil = 0;
 
-  async function withGeminiClient<T>(fn: (client: GoogleGenAI) => Promise<T>): Promise<T> {
+  async function withGeminiClient<T>(
+    fn: (client: GoogleGenAI, model: string) => Promise<T>,
+  ): Promise<T> {
     let lastError: unknown;
-    for (let i = 0; i < clients.length; i++) {
-      try {
-        return await fn(clients[i]);
-      } catch (err: any) {
-        lastError = err;
-        if (err?.name === "AbortError" || i === clients.length - 1) throw err;
-        console.warn(`[AI] Primary Gemini key failed (${err?.status || err?.message}); trying fallback key.`);
+    for (const model of models) {
+      for (let i = 0; i < clients.length; i++) {
+        try {
+          return await fn(clients[i], model);
+        } catch (err: any) {
+          lastError = err;
+          if (err?.name === "AbortError") throw err;
+          console.warn(
+            `[AI] Gemini (${model}, key #${i + 1}) failed (${err?.status || err?.message}); trying fallback.`,
+          );
+        }
       }
     }
     throw lastError;
@@ -135,9 +165,9 @@ export function createApiApp() {
     });
 
     try {
-      const stream = await withGeminiClient((client) =>
+      const stream = await withGeminiClient((client, model) =>
         client.models.generateContentStream({
-          model: CHAT_MODEL,
+          model,
           contents,
           config: { systemInstruction, abortSignal: controller.signal },
         }),
@@ -180,8 +210,53 @@ export function createApiApp() {
       gemini: clients.length > 0,
       huggingface: !!HF_API_KEY,
       images: true, // Pollinations fallback needs no key
+      database: isDatabaseConfigured(),
       environment: process.env.NODE_ENV || "development",
     });
+  });
+
+  // ─── Sessions (Neon PostgreSQL) ──────────────────────────────────
+  app.get("/api/sessions", async (_req, res) => {
+    if (!isDatabaseConfigured()) {
+      return res.json({ enabled: false, sessions: [] });
+    }
+    try {
+      const sessions = await listSessions(30);
+      return res.json({ enabled: true, sessions });
+    } catch (e: any) {
+      console.error("[DB] listSessions failed:", e?.message || e);
+      return res.status(500).json({ error: "Database read failed.", enabled: true, sessions: [] });
+    }
+  });
+
+  app.post("/api/sessions", async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      return res.json({ ok: false, enabled: false });
+    }
+    const { sessions } = req.body ?? {};
+    if (!Array.isArray(sessions)) {
+      return res.status(400).json({ error: "sessions array is required" });
+    }
+    try {
+      const count = await upsertSessions(sessions);
+      return res.json({ ok: true, enabled: true, count });
+    } catch (e: any) {
+      console.error("[DB] upsertSessions failed:", e?.message || e);
+      return res.status(500).json({ error: "Database sync failed." });
+    }
+  });
+
+  app.delete("/api/sessions/:id", async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      return res.json({ ok: false, enabled: false });
+    }
+    try {
+      await deleteSessionById(req.params.id);
+      return res.json({ ok: true, enabled: true });
+    } catch (e: any) {
+      console.error("[DB] deleteSessionById failed:", e?.message || e);
+      return res.status(500).json({ error: "Database delete failed." });
+    }
   });
 
   // ─── Chat (streamed) ─────────────────────────────────────────────
@@ -201,9 +276,9 @@ export function createApiApp() {
           },
         ],
       });
-      const response = await withGeminiClient((client) =>
+      const response = await withGeminiClient((client, model) =>
         client.models.generateContent({
-          model: CHAT_MODEL,
+          model,
           contents,
           config: { systemInstruction: TITLE_INSTRUCTION, maxOutputTokens: 64 },
         }),
@@ -222,9 +297,9 @@ export function createApiApp() {
     if (clients.length === 0) return res.json({ prompt }); // degrade to the raw prompt, never fail the render
 
     try {
-      const response = await withGeminiClient((client) =>
+      const response = await withGeminiClient((client, model) =>
         client.models.generateContent({
-          model: CHAT_MODEL,
+          model,
           contents: [{ role: "user", parts: [{ text: `User Wish: ${prompt}\nStyle: ${style || "modern"}` }] }],
           config: { systemInstruction: PROMPT_ENGINEER_INSTRUCTION, maxOutputTokens: 320 },
         }),
@@ -243,9 +318,9 @@ export function createApiApp() {
     if (!prompt?.trim()) return res.status(400).json({ error: "prompt is required" });
 
     try {
-      const response = await withGeminiClient((client) =>
+      const response = await withGeminiClient((client, model) =>
         client.models.generateContent({
-          model: CHAT_MODEL,
+          model,
           contents: [{ role: "user", parts: [{ text: buildCostPrompt(prompt, constraints) }] }],
           config: {
             systemInstruction: SURVEYOR_SYSTEM_INSTRUCTION,
@@ -279,23 +354,24 @@ export function createApiApp() {
     const px = SIZE_PX[size as string] ?? SIZE_PX["1K"];
     const fullPrompt = `${prompt}, ${RENDER_SUFFIX}`;
 
-    // ── Primary: Hugging Face FLUX.1-schnell ──
-    if (HF_API_KEY) {
+    // ── Primary: Hugging Face FLUX.1-schnell (via fal-ai router) ──
+    if (HF_API_KEY && Date.now() >= hfPausedUntil) {
       const timeout = AbortSignal.timeout(45_000);
       try {
         const response = await fetch(
-          "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+          "https://router.huggingface.co/fal-ai/fal-ai/flux/schnell",
           {
             method: "POST",
             signal: timeout,
             headers: {
               Authorization: `Bearer ${HF_API_KEY}`,
               "Content-Type": "application/json",
-              "X-Wait-For-Model": "true",
             },
             body: JSON.stringify({
-              inputs: fullPrompt,
-              parameters: { seed: useSeed, width: px, height: px, num_inference_steps: 4 },
+              prompt: fullPrompt,
+              seed: useSeed,
+              image_size: { width: px, height: px },
+              num_inference_steps: 4,
             }),
           },
         );
@@ -310,6 +386,23 @@ export function createApiApp() {
               provider: "huggingface",
             });
           }
+        } else if (response.ok && contentType.includes("application/json")) {
+          const payload = (await response.json()) as { images?: { url?: string }[] };
+          const remoteUrl = payload?.images?.[0]?.url;
+          if (remoteUrl) {
+            const imgRes = await fetch(remoteUrl, { signal: AbortSignal.timeout(20_000) });
+            const imgCt = imgRes.headers.get("content-type") || "image/jpeg";
+            if (imgRes.ok) {
+              const base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+              return res.json({
+                imageUrl: `data:${imgCt};base64,${base64}`,
+                provider: "huggingface",
+              });
+            }
+          }
+        }
+        if (response.status === 402 || response.status === 401 || response.status === 403) {
+          hfPausedUntil = Date.now() + 5 * 60_000;
         }
         console.warn(`[Image] HF returned ${response.status}; falling back.`);
       } catch (hfErr: any) {
@@ -332,10 +425,14 @@ export function createApiApp() {
 
     const seed = Number(req.query.seed) || Math.floor(Math.random() * 999999);
     const px = Number(req.query.px) || 1024;
-    const upstream = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?seed=${seed}&width=${px}&height=${px}&nologo=true`;
+    const pollinationsKey = process.env.POLLINATIONS_API_KEY?.trim() || "";
+    const upstream = pollinationsKey
+      ? `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?model=flux&seed=${seed}&width=${px}&height=${px}&nologo=true`
+      : `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?seed=${seed}&width=${px}&height=${px}&nologo=true`;
+    const headers = pollinationsKey ? { Authorization: `Bearer ${pollinationsKey}` } : undefined;
 
     try {
-      const r = await withSlot(() => fetchImage(upstream));
+      const r = await withSlot(() => fetchImage(upstream, headers));
       if (!r.ok || !r.body) throw new Error(`provider returned ${r.status}`);
 
       res.setHeader("Content-Type", r.headers.get("content-type") || "image/jpeg");
@@ -387,7 +484,20 @@ export function createApiApp() {
         },
       );
 
-      if (!response.ok) throw new Error(`TRELLIS returned ${response.status}`);
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        if (response.status === 402) {
+          return res.status(402).json({
+            error: "Hugging Face Inference Providers require pre-paid credits or PRO for 3D mesh synthesis.",
+          });
+        }
+        if (response.status === 400 || response.status === 404 || response.status === 410) {
+          return res.status(502).json({
+            error: "3D mesh synthesis model is unavailable on hf-inference. Use 'Enter Room' for interactive 3D panorama.",
+          });
+        }
+        throw new Error(`TRELLIS returned ${response.status}: ${detail.slice(0, 120)}`);
+      }
 
       const contentType = response.headers.get("content-type") || "";
       if (contentType.includes("application/json")) {

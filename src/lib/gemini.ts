@@ -29,7 +29,11 @@ async function postJSON<T>(url: string, body: unknown, signal?: AbortSignal): Pr
   });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    throw new Error((detail as any).error || `${res.status} ${res.statusText}`);
+    const err = new Error((detail as any).error || `${res.status} ${res.statusText}`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return res.json() as Promise<T>;
 }
